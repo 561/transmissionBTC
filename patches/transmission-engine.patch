@@ -11,6 +11,114 @@ index 3cd3380..3e24433 100644
          ip-cache.cc
          ip-cache.h
          log.cc
+diff --git a/libtransmission/announcer-udp.cc b/libtransmission/announcer-udp.cc
+index 18736d6..fa7c29e 100644
+--- a/libtransmission/announcer-udp.cc
++++ b/libtransmission/announcer-udp.cc
+@@ -418,11 +418,12 @@ struct tau_tracker
+         }
+         else if (action == TAU_ACTION_ERROR)
+         {
+-            std::string errmsg = !std::empty(buf) ? buf.to_string() :
+-                                                    fmt::format(
+-                                                        fmt::runtime(_("{ip_protocol} connection failed")),
+-                                                        fmt::arg("ip_protocol", tr_ip_protocol_to_sv(ip_protocol)));
+-            fail_all(true, false, errmsg);
++            auto const did_connect = !std::empty(buf);
++            std::string errmsg = did_connect ? buf.to_string() :
++                                               fmt::format(
++                                                   fmt::runtime(_("{ip_protocol} connection failed")),
++                                                   fmt::arg("ip_protocol", tr_ip_protocol_to_sv(ip_protocol)));
++            fail_protocol(ip_protocol, did_connect, did_connect ? std::string_view{ errmsg } : std::string_view{});
+             logdbg(log_name(), std::move(errmsg));
+         }
+ 
+@@ -507,6 +508,11 @@ struct tau_tracker
+         maybe_send_requests(now);
+     }
+ 
++    [[nodiscard]] bool is_usable(tr_address_type ip_protocol, time_t now) const noexcept
++    {
++        return addr_[ip_protocol] || addr_pending_dns_[ip_protocol] || addr_expires_at_[ip_protocol] <= now;
++    }
++
+     [[nodiscard]] constexpr bool is_idle() const noexcept
+     {
+         return std::empty(announces) && std::empty(scrapes);
+@@ -526,20 +532,46 @@ private:
+         return std::any_of(std::begin(addr_), std::end(addr_), [](auto const& o) { return !!o; });
+     }
+ 
+-    void fail_all(bool did_connect, bool did_timeout, std::string_view errmsg)
++    [[nodiscard]] bool may_reach() const noexcept
+     {
+-        for (auto& req : scrapes)
++        for (ipp_t ipp = 0; ipp < NUM_TR_AF_INET_TYPES; ++ipp)
+         {
+-            req.fail(did_connect, did_timeout, errmsg);
++            if (addr_[ipp] || addr_pending_dns_[ipp])
++            {
++                return true;
++            }
+         }
++        return false;
++    }
++
++    void fail_protocol(tr_address_type ip_protocol, bool did_connect, std::string_view errmsg)
++    {
++        addr_[ip_protocol].reset();
++        addr_expires_at_[ip_protocol] = tr_time() + DnsRetryIntervalSecs;
+ 
+-        for (auto& req : announces)
++        for (auto it = std::begin(announces); it != std::end(announces);)
+         {
+-            req.fail(did_connect, did_timeout, errmsg);
++            if (it->ip_protocol == ip_protocol)
++            {
++                it->fail(did_connect, false, errmsg);
++                it = announces.erase(it);
++            }
++            else
++            {
++                ++it;
++            }
++        }
++
++        if (may_reach())
++        {
++            return;
+         }
+ 
++        for (auto& req : scrapes)
++        {
++            req.fail(did_connect, false, errmsg);
++        }
+         scrapes.clear();
+-        announces.clear();
+     }
+ 
+     // ---
+@@ -688,9 +720,19 @@ public:
+         }
+ 
+         auto const data = std::make_shared<tau_announce_data>(std::move(on_response));
++        auto const now = tr_time();
++        auto any_usable = false;
++        for (ipp_t ipp = 0; ipp < NUM_TR_AF_INET_TYPES; ++ipp)
++        {
++            any_usable = any_usable || tracker->is_usable(static_cast<tr_address_type>(ipp), now);
++        }
+         for (ipp_t ipp = 0; ipp < NUM_TR_AF_INET_TYPES; ++ipp)
+         {
+-            tracker->announces.emplace_back(static_cast<tr_address_type>(ipp), mediator_.announce_ip(), request, data);
++            auto const ipp_enum = static_cast<tr_address_type>(ipp);
++            if (!any_usable || tracker->is_usable(ipp_enum, now))
++            {
++                tracker->announces.emplace_back(ipp_enum, mediator_.announce_ip(), request, data);
++            }
+         }
+         tracker->upkeep(false);
+     }
 diff --git a/libtransmission/bandwidth.cc b/libtransmission/bandwidth.cc
 index c71e397..3c32f0c 100644
 --- a/libtransmission/bandwidth.cc

@@ -1,5 +1,5 @@
-def version = '1.4.0'
-def versionNum = 9000027
+def version = '1.4.2'
+def versionNum = 9000029
 def webInstallDir = "${project.buildDir}/web"
 
 buildscript {
