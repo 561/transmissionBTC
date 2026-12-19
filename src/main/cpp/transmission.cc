@@ -112,6 +112,7 @@ static void *transmissionStart(tr_session *session, void *data, Err *__unused er
   tr_sessionSetRPCCallback(session, rpcFunc, NULL);
   tr_sessionSetAltSpeedFunc(session, altSpeedFunc, NULL);
   tr_sessionSetMetadataCallback(session, metadataFunc, NULL);
+  tr_sessionSetCompleteVerifyEnabled(session, true);
 
   tr_ctor *ctor = tr_ctorNew(session);
   tr_sessionLoadTorrents(session, ctor);
